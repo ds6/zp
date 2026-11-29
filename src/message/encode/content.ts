@@ -433,6 +433,9 @@ export function resolveEncMediaType(message: Proto.IMessage): string | null {
 }
 
 function resolveEncMediaTypeFrom(msg: Proto.IMessage): string | null {
+    if (msg.protocolMessage?.type === proto.Message.ProtocolMessage.Type.CHAT_THEME_SETTING) {
+        return WA_ENC_MEDIA_TYPES.CHAT_THEME
+    }
     if (msg.imageMessage) return WA_ENC_MEDIA_TYPES.IMAGE
     if (msg.stickerMessage) return WA_ENC_MEDIA_TYPES.STICKER
     if (msg.stickerPackMessage) return WA_ENC_MEDIA_TYPES.STICKER_PACK
