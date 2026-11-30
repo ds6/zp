@@ -468,6 +468,7 @@ function resolveEncMediaTypeFrom(msg: Proto.IMessage): string | null {
     if (msg.extendedTextMessage?.matchedText && msg.extendedTextMessage.matchedText.trim() !== '') {
         return WA_ENC_MEDIA_TYPES.URL
     }
+    if (msg.musicMessage) return WA_ENC_MEDIA_TYPES.MUSIC;
     return null
 }
 
