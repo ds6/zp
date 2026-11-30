@@ -116,6 +116,7 @@ export const WA_ENC_MEDIA_TYPES = Object.freeze({
     VIDEO: 'video',
     PTV: 'ptv',
     AUDIO: 'audio',
+    MUSIC: 'music',
     PTT: 'ptt',
     LOCATION: 'location',
     LIVE_LOCATION: 'livelocation',
