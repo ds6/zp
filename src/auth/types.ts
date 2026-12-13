@@ -3,13 +3,12 @@ import type { Proto } from '@proto'
 import type { WaUserAgentPlatform } from '@transport/noise/types'
 import type { RegistrationInfo, SignedPreKeyRecord } from '@signal/types'
 import type { WaMobileTransportDeviceInfo } from '@transport/noise/WaMobileClientPayload'
-import type { WaCommsConfig, WaProxyTransport } from '@transport/types'
-export type { WaMobileTransportDeviceInfo } from '@transport/noise/WaMobileClientPayload'
+import type { WaCommsConfig, WaNoisePqMode, WaProxyTransport } from '@transport/types'
 
 /**
  * @sensitive Contains private key material (`noiseKeyPair`, `signedPreKey`,
- * `advSecretKey`, `serverStaticKey`, `companionEncStatic`). Never log, serialize
- * via `JSON.stringify`, or transmit unencrypted. Persist with encryption-at-rest.
+ * `advSecretKey`, `serverStaticKey`, `serverStaticPqKey`, `companionEncStatic`). Never log,
+ * serialize via `JSON.stringify`, or transmit unencrypted. Persist with encryption-at-rest.
  */
 export interface WaAuthCredentials {
     readonly noiseKeyPair: SignalKeyPair
@@ -22,7 +21,10 @@ export interface WaAuthCredentials {
     readonly meDisplayName?: string
     readonly companionEncStatic?: Uint8Array
     readonly platform?: string
-    readonly serverStaticKey?: Uint8Array
+    /**
+     * The server's static ML-KEM-512 public key (800 bytes) from the `success`
+     * node. Valid only alongside the `serverStaticKey` it was received with.
+     */
     readonly serverHasPreKeys?: boolean
     readonly routingInfo?: Uint8Array
     readonly lastSuccessTs?: number
@@ -30,6 +32,12 @@ export interface WaAuthCredentials {
      * Successful logins since this device was paired, advertised as `lc` in the
      * noise login payload. Reset to `0` when a new pairing completes.
      */
+    readonly serverStaticKey?: Uint8Array
+    /**
+     * The server's static ML-KEM-512 public key (800 bytes) from the `success`
+     * node. Valid only alongside the `serverStaticKey` it was received with.
+    */
+    readonly serverStaticPqKey?: Uint8Array
     readonly loginCounter?: number
     readonly propsVersion?: number
     readonly abPropsVersion?: number
@@ -126,6 +134,13 @@ export interface WaAuthClientOptions {
      * {@link WaMobileTransportOptions}.
      */
     readonly mobileTransport?: WaMobileTransportOptions
+    /**
+     * Opt-in post-quantum Noise (ML-KEM-512), applied to every connection (companion or mobile
+     * primary); the web client itself does not use it. `'enable'` runs classic Noise after a failed
+     * post-quantum handshake until a connection succeeds, then tries post-quantum again; `'enforce'`
+     * never runs classic Noise and fails when ML-KEM-512 is unavailable (Node >= 24.7). Off by default.
+     */
+    readonly noisePq?: WaNoisePqMode
     readonly deviceUserAgentPlatform?: WaUserAgentPlatform
 }
 
@@ -167,6 +182,7 @@ export interface WaSuccessPersistAttributes {
     readonly meLid?: string
     readonly meDisplayName?: string
     readonly companionEncStatic?: Uint8Array
+    readonly serverStaticPqKey?: Uint8Array
     readonly lastSuccessTs?: number
     readonly propsVersion?: number
     readonly abPropsVersion?: number

@@ -13,13 +13,14 @@ import { unwrapDeviceSentMessage } from '@message/encode/device-sent'
 import { unpadPkcs7 } from '@message/encode/padding'
 import { processIncomingNewsletterMessage } from '@message/kinds/newsletter'
 import { proto } from '@proto'
-import { WA_MESSAGE_TAGS, WA_MESSAGE_TYPES } from '@protocol/constants'
+import { WA_MESSAGE_TAGS, WA_MESSAGE_TYPES, WA_NODE_TAGS } from '@protocol/constants'
 import {
     canonicalizeOwnAccountJid,
     isBroadcastJid,
     isGroupJid,
     isNewsletterJid,
     isOwnAccountJid,
+    isStatusBroadcastJid,
     parseJidFull,
     parseSignalAddressFromJid,
     toUserJid
@@ -27,6 +28,7 @@ import {
 import { normalizeUsername } from '@protocol/username'
 import type { WaRetryDecryptFailureContext } from '@retry/types'
 import type { SenderKeyManager } from '@signal/group/SenderKeyManager'
+import { toPqSessionAddress } from '@signal/session/pq-scope'
 import type { SignalProtocol } from '@signal/session/SignalProtocol'
 import type { SignalAddress } from '@signal/types'
 import { buildAckNode, buildReceiptNode } from '@transport/node/builders/global'
@@ -627,18 +629,57 @@ export function resolveUnavailableMessageKind(node: BinaryNode): WaUnavailableMe
     }
 }
 
+/**
+ * `status@broadcast`, or a group status: a `<status>` from the group, or a
+ * group `<message>` flagged with `<meta is_group_status="true">`.
+ */
+export function isStatusStanza(node: BinaryNode, from: string): boolean {
+    if (isStatusBroadcastJid(from)) return true
+    if (!isGroupJid(from)) return false
+    return (
+        node.tag === WA_NODE_TAGS.STATUS ||
+        findNodeChild(node, 'meta')?.attrs.is_group_status === 'true'
+    )
+}
+
+/** Class of an ack or nack: `status` only for a `<status>` stanza, a `<message>` always gets `message`. */
+export function isStatusAck(node: BinaryNode): boolean {
+    return node.tag === WA_NODE_TAGS.STATUS
+}
+
+function buildFallbackAck(
+    node: BinaryNode,
+    id: string,
+    from: string,
+    options: WaIncomingMessageAckHandlerOptions
+): BinaryNode {
+    return isStatusAck(node)
+        ? buildAckNode({ kind: 'status', node, id, to: from })
+        : buildAckNode({ kind: 'message', node, id, to: from, from: options.getMeJid?.() })
+}
+
+/**
+ * Decrypts, emits and answers an inbound `<message>`, or a `<status>` update
+ * through the same pipeline. Returns `false` for another tag and for a
+ * `<status>` it cannot take (newsletter, or missing `id`/`from`/`type`).
+ */
 export async function handleIncomingMessageAck(
     node: BinaryNode,
     options: WaIncomingMessageAckHandlerOptions
 ): Promise<boolean> {
-    if (node.tag !== WA_MESSAGE_TAGS.MESSAGE && node.tag !== 'status') {
+    const isStatusTag = node.tag === WA_NODE_TAGS.STATUS
+    if (node.tag !== WA_MESSAGE_TAGS.MESSAGE && !isStatusTag) {
         return false
     }
 
     const from = node.attrs.from
+    if (isStatusTag && (!node.attrs.id || !from || !node.attrs.type || isNewsletterJid(from))) {
+        return false
+    }
     if (from && isNewsletterJid(from)) {
         return handleIncomingNewsletterMessage(node, options)
     }
+    const isStatus = from !== undefined && isStatusStanza(node, from)
 
     let shouldSendStandardReceipt = true
     const nodeContent = node.content
@@ -649,6 +690,9 @@ export async function handleIncomingMessageAck(
         let skmsgFailure: DecryptEncNodeResult | null = null
         let encCount = 0
         let firstEncType: string | undefined
+        const postQuantum = nodeContent.some(
+            (child) => child.tag === WA_MESSAGE_TAGS.ENC && child.attrs.session_type === 'pq'
+        )
 
         for (const child of nodeContent) {
             if (child.tag !== WA_MESSAGE_TAGS.ENC) {
@@ -708,10 +752,14 @@ export async function handleIncomingMessageAck(
                                 options.getMeJid?.(),
                                 options.getMeLid?.()
                             )
-                            return options.signalProtocol!.decryptMessage(
+                            const sessionAddress =
                                 sessionJid === senderJid
                                     ? senderAddress
-                                    : parseSignalAddressFromJid(sessionJid),
+                                    : parseSignalAddressFromJid(sessionJid)
+                            return options.signalProtocol!.decryptMessage(
+                                postQuantum
+                                    ? (toPqSessionAddress(sessionAddress) ?? sessionAddress)
+                                    : sessionAddress,
                                 {
                                     type: encType,
                                     ciphertext
@@ -771,13 +819,7 @@ export async function handleIncomingMessageAck(
     }
 
     if (node.attrs.type === WA_MESSAGE_TYPES.MEDIA_NOTIFY) {
-        const ackNode = buildAckNode({
-            kind: 'message',
-            node,
-            id,
-            to: from,
-            from: options.getMeJid?.()
-        })
+        const ackNode = buildFallbackAck(node, id, from, options)
         options.logger.trace('sending inbound message ack', {
             id,
             to: from,
@@ -816,13 +858,7 @@ export async function handleIncomingMessageAck(
             timestampSeconds: parseOptionalInt(node.attrs.t),
             pushName
         })
-        const ackNode = buildAckNode({
-            kind: 'message',
-            node,
-            id,
-            to: from,
-            from: options.getMeJid?.()
-        })
+        const ackNode = buildFallbackAck(node, id, from, options)
         options.logger.trace('acking unavailable incoming message', {
             id,
             to: from,
@@ -843,7 +879,8 @@ export async function handleIncomingMessageAck(
         kind: 'delivery',
         node,
         id,
-        to: from
+        to: from,
+        isStatus
     })
     options.logger.trace('sending inbound message receipt', {
         id,
